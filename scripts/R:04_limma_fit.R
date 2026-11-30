@@ -138,14 +138,14 @@ message("Saved results_all to: ",
         file.path(config$paths$intermediate_dir, "results_all.rds"))
 
 # -----------------------------
-# 6) Quick DEG count summary
+# 6) Quick DEP count summary
 # -----------------------------
 sig_by_contrast <- vapply(contrast_names, function(cn) {
   sum(limma::topTable(fit2, coef = cn, number = Inf)$adj.P.Val < fdr_cutoff,
       na.rm = TRUE)
 }, numeric(1))
 
-message("DEG counts at FDR < ", fdr_cutoff, " by contrast:")
+message("DEP counts at FDR < ", fdr_cutoff, " by contrast:")
 print(sig_by_contrast)
-message("Total DEGs (any contrast): ",
+message("Total DEPs (any contrast): ",
         sum(results_all$adj.P.Val < fdr_cutoff, na.rm = TRUE))
