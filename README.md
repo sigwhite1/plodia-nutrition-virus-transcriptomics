@@ -40,11 +40,21 @@ Build a DIAMOND database from the *D. melanogaster* UniProt reference proteome a
     Compute cluster-level trajectory summaries and generate mean ± 95% CI expression plots across diet × time.
 14. `R_11_immune_gene_evaluation.R`
     Identify immune-annotated probes using GO:BP immune categories and generate heatmaps of immune gene expression across diet × time contrasts.
-15. `R_12_immune_pathway_dynamics.R`
+15. `R_11b_digestion_gene_evaluation.R`
+    Map digestion-related GO:BP categories onto microarray probes and build the digestion probe set added during revision.
+16. `R_12_immune_pathway_dynamics.R`
     Summarize immune gene dynamics using gene-blocked linear models and test for diet-dependent effects across GO immune categories.
-16. `R_13_deg_cluster_enrichment.R`
+17. `R_12b_digestion_pathway_dynamics.R`
+    Visualize digestion-related expression trajectories and test diet × time, phase, diet-main, and variance effects by digestion category.
+18. `R_check_proteolysis_gene_identity.R`
+    Distinguish trypsin/chymotrypsin/Jonah-family digestive proteases from the broader proteolysis GO category.
+19. `R_build_digestion_supp_table.R`
+    Assemble the probe-level digestion supplementary table, including digestive-protease classification for proteolysis genes.
+20. `R_fill_digestion_gene_names.R`
+    Fill missing gene symbols/descriptions in the final digestion supplementary table.
+21. `R_13_deg_cluster_enrichment.R`
     Test whether DEGs at each diet × time contrast are non-randomly distributed across expression clusters using Fisher's exact tests.
-17. `R_ddPCR_viral_load.R`
+22. `R_ddPCR_viral_load.R`
     Analyze pooled-larva ddPCR measurements as an independent viral-load validation, normalize viral signal by DNA input and pool size, flag saturated/near-zero wells, and compare viral-load dynamics with DEP counts across the infection time course. Uses `data/processed/ddpcr_data.csv` and produces the viral-load supplementary figure.
 
 ## Computational environment
