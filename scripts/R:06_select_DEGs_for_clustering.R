@@ -1,5 +1,5 @@
 # R/06_define_gene_sets.R
-# Purpose: Define reusable DEG gene sets across ALL diet x time contrasts.
+# Purpose: Define reusable DEP probe sets across ALL diet x time contrasts.
 #
 # Reads:
 #   - intermediate/config.rds
