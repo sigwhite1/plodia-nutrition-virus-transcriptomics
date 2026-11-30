@@ -12,12 +12,12 @@
 # Output:
 #   - plodia_to_dmel.tsv  (tab-separated, 12 columns, one row per Plodia protein)
 #
-# Run from the directory containing both FASTA files:
-#   cd ~/Desktop/Microarray
-#   bash diamond_blastp.sh
+# Run from the repository root after placing both FASTA files there or editing the paths below:
+#   bash scripts/diamond_blastp.sh
 # =============================================================================
 
 set -euo pipefail  # exit on error, undefined variable, or pipe failure
+mkdir -p data/processed
 
 # -----------------------------------------------------------------------------
 # Paths — edit these if your files are named or located differently
@@ -25,7 +25,7 @@ set -euo pipefail  # exit on error, undefined variable, or pipe failure
 PLODIA_FA="Plodia_interpunctella_v1_-_proteins.fa"
 DMEL_FA="uniprotkb_proteome_UP000000803_2026_01_21.fasta"
 DB_NAME="dmel_proteome"
-OUT_TSV="plodia_to_dmel.tsv"
+OUT_TSV="data/processed/plodia_to_dmel.tsv"
 THREADS=8       # adjust to your machine (use nproc to check available cores)
 
 # -----------------------------------------------------------------------------
