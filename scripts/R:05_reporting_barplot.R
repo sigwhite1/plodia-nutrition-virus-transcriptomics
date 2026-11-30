@@ -1,14 +1,14 @@
 # R/05_reporting_barplot.R
-# Purpose: DEG count barplots, Up/Down stacked barplot, diet overlap analysis,
-#          Jaccard similarity plot, and export of full results table.
+# Purpose: DEP count barplots, Up/Down stacked barplot, diet overlap analysis,
+#          Jaccard similarity plot, and export of annotated differential-expression results.
 #
 # Reads:
 #   - intermediate/config.rds
 #   - intermediate/results_all.rds
 #
 # Writes:
-#   - results/tables/limma_results_all_loopdesign.xlsx
-#   - results/tables/limma_results_all_loopdesign.csv
+#   - results/tables/E-MTAB-5868_differential_expression_results.xlsx
+#       (Significant_DEPs, All_probes_high, All_probes_low)
 #   - results/figures/number_of_DEGs_per_contrast.png
 #   - results/figures/number_of_DEGs_per_contrast_up_down_stacked.png
 #   - results/figures/DEG_overlap_high_vs_low.png
@@ -37,17 +37,8 @@ dir.create(paths$tables_dir,  showWarnings = FALSE, recursive = TRUE)
 dir.create(paths$figures_dir, showWarnings = FALSE, recursive = TRUE)
 
 # -----------------------------
-# 1) Export full results table
+# 1) Full-results export is performed in Section 10 after annotation.
 # -----------------------------
-openxlsx::write.xlsx(
-  results_all,
-  file = file.path(paths$tables_dir, "limma_results_all_loopdesign.xlsx")
-)
-readr::write_csv(
-  results_all,
-  file = file.path(paths$tables_dir, "limma_results_all_loopdesign.csv")
-)
-message("Exported results table: limma_results_all_loopdesign (.xlsx + .csv)")
 
 # -----------------------------
 # 2) Count significant DEGs per diet x time
@@ -476,3 +467,192 @@ if (requireNamespace("ragg", quietly = TRUE)) {
   print(spearman_plot); grDevices::dev.off()
 }
 message("Saved Spearman correlation plot to: ", out_spearman_png)
+
+
+# -----------------------------
+# 10) Annotated DEP table export
+#     One row per probe x contrast
+# -----------------------------
+
+extract_uniprot_one <- function(x) {
+  x <- as.character(x)
+  x[is.na(x)] <- ""
+  out <- sub("^[^|]+\\|([^|]+)\\|.*$", "\\1", x)
+  out[out == x] <- ""
+  out
+}
+
+# Load Drosophila ortholog information produced by the annotation pipeline.
+annot_raw <- readRDS(
+  file.path(paths$intermediate_dir, "cluster_annot_all_raw.rds")
+) %>%
+  tibble::as_tibble()
+
+probe_uniprot <- annot_raw %>%
+  dplyr::filter(!is.na(Dmel_protein)) %>%
+  dplyr::transmute(
+    ProbeName = as.character(ProbeName),
+    uniprot   = extract_uniprot_one(Dmel_protein)
+  ) %>%
+  dplyr::filter(uniprot != "", !is.na(uniprot)) %>%
+  dplyr::distinct()
+
+message(
+  "Probes with a Dmel UniProt hit: ",
+  dplyr::n_distinct(probe_uniprot$ProbeName)
+)
+
+# Convert UniProt IDs to FlyBase IDs.
+old_timeout <- getOption("timeout")
+options(timeout = max(old_timeout, 120))
+
+fbgn_conv <- gprofiler2::gconvert(
+  query     = unique(probe_uniprot$uniprot),
+  organism  = "dmelanogaster",
+  target    = "FLYBASE_GENE_ID",
+  filter_na = TRUE
+)
+
+options(timeout = old_timeout)
+
+uniprot_to_fbgn <- fbgn_conv %>%
+  dplyr::transmute(
+    uniprot = as.character(input),
+    FBgn    = as.character(target)
+  ) %>%
+  dplyr::distinct()
+
+# Retrieve readable gene symbol and description.
+symbol_conv <- gprofiler2::gconvert(
+  query     = unique(uniprot_to_fbgn$FBgn),
+  organism  = "dmelanogaster",
+  target    = "ENSG",
+  filter_na = TRUE
+) %>%
+  dplyr::transmute(
+    FBgn        = as.character(input),
+    symbol      = name,
+    description = description
+  ) %>%
+  dplyr::distinct(FBgn, .keep_all = TRUE)
+
+# Build raw probe -> Drosophila annotation mapping.
+probe_annotation_raw <- probe_uniprot %>%
+  dplyr::left_join(
+    uniprot_to_fbgn,
+    by = "uniprot",
+    relationship = "many-to-many"
+  ) %>%
+  dplyr::left_join(symbol_conv, by = "FBgn") %>%
+  dplyr::filter(!is.na(FBgn)) %>%
+  dplyr::distinct(
+    ProbeName,
+    FBgn,
+    symbol,
+    description
+  )
+
+# Collapse multiple ortholog annotations so each ProbeName occurs once
+# before joining to the differential-expression statistics.
+collapse_unique <- function(x) {
+  x <- unique(x[!is.na(x) & x != ""])
+  if (length(x) == 0) NA_character_ else paste(x, collapse = "; ")
+}
+
+probe_annotation <- probe_annotation_raw %>%
+  dplyr::group_by(ProbeName) %>%
+  dplyr::summarise(
+    FBgn        = collapse_unique(FBgn),
+    symbol      = collapse_unique(symbol),
+    description = collapse_unique(description),
+    .groups     = "drop"
+  )
+
+message(
+  "Unique probes with Drosophila annotation: ",
+  nrow(probe_annotation)
+)
+
+# Preserve exactly one row per probe x contrast.
+results_annotated <- results_all %>%
+  dplyr::mutate(
+    ProbeName = as.character(ProbeName),
+    diet      = as.character(diet),
+    time_h    = as.character(time_h)
+  ) %>%
+  dplyr::left_join(
+    probe_annotation,
+    by = "ProbeName",
+    relationship = "many-to-one"
+  ) %>%
+  dplyr::select(
+    ProbeName,
+    FBgn,
+    symbol,
+    description,
+    SystematicName,
+    diet,
+    time_h,
+    time_label,
+    contrast,
+    logFC,
+    AveExpr,
+    t,
+    P.Value,
+    adj.P.Val,
+    B
+  )
+
+stopifnot(nrow(results_annotated) == nrow(results_all))
+
+message(
+  "Full differential-expression results: ",
+  nrow(results_annotated),
+  " probe x contrast rows"
+)
+
+# Significant DEP subset (Benjamini-Hochberg adjusted P < configured FDR cutoff).
+dep_export_sig <- results_annotated %>%
+  dplyr::filter(
+    !is.na(adj.P.Val),
+    adj.P.Val < fdr_cutoff
+  ) %>%
+  dplyr::arrange(adj.P.Val)
+
+# Split complete results by nutritional treatment to remain below
+# Excel's maximum worksheet row count.
+all_probes_high <- results_annotated %>%
+  dplyr::filter(diet == "high")
+
+all_probes_low <- results_annotated %>%
+  dplyr::filter(diet == "low")
+
+message("Significant DEP rows:   ", nrow(dep_export_sig))
+message("All high-resource rows: ", nrow(all_probes_high))
+message("All low-resource rows:  ", nrow(all_probes_low))
+
+# Excel limit is 1,048,576 rows including the header.
+stopifnot(nrow(dep_export_sig)   < 1048575)
+stopifnot(nrow(all_probes_high) < 1048575)
+stopifnot(nrow(all_probes_low)  < 1048575)
+
+openxlsx::write.xlsx(
+  list(
+    "Significant_DEPs" = dep_export_sig,
+    "All_probes_high"  = all_probes_high,
+    "All_probes_low"   = all_probes_low
+  ),
+  file = file.path(
+    paths$tables_dir,
+    "E-MTAB-5868_differential_expression_results.xlsx"
+  ),
+  overwrite = TRUE
+)
+
+message(
+  "Saved annotated DEP workbook: ",
+  file.path(
+    paths$tables_dir,
+    "E-MTAB-5868_differential_expression_results.xlsx"
+  )
+)
