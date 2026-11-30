@@ -1,13 +1,13 @@
 # R/13_deg_cluster_enrichment.R
-# Purpose: Test whether DEGs at each diet x time contrast are non-randomly
+# Purpose: Test whether DEPs at each diet x time contrast are non-randomly
 #          distributed across expression clusters using Fisher's exact test.
-#          Produces a log2-enrichment heatmap and a stacked DEG composition plot.
+#          Produces a log2-enrichment heatmap and a stacked DEP composition plot.
 #
 # RATIONALE:
 #   If clusters capture biologically coherent expression patterns, we expect
-#   DEGs at specific timepoints to be over-represented in particular clusters.
-#   For example, early-response DEGs (1h, 4h) should enrich in clusters with
-#   early-peaking trajectories. This connects the DEG analysis (R_04/R_05) to
+#   DEPs at specific timepoints to be over-represented in particular clusters.
+#   For example, early-response DEPs (1h, 4h) should enrich in clusters with
+#   early-peaking trajectories. This connects the DEP analysis (R_04/R_05) to
 #   the clustering analysis (R_08).
 #
 # Reads:
@@ -59,7 +59,7 @@ if (length(missing_cols) > 0) {
 }
 
 # -----------------------------
-# 1) Join clusters onto results and flag DEGs
+# 1) Join clusters onto results and flag DEPs
 # -----------------------------
 res_clust <- results_all %>%
   dplyr::mutate(ProbeName = as.character(ProbeName)) %>%
@@ -72,11 +72,11 @@ res_clust <- results_all %>%
 
 message("Probes with cluster assignments: ",
         dplyr::n_distinct(res_clust$ProbeName))
-message("Total DEG calls at FDR < ", fdr_cutoff, ": ",
+message("Total DEP calls at FDR < ", fdr_cutoff, ": ",
         sum(res_clust$is_deg, na.rm = TRUE))
 
 # -----------------------------
-# 2) Count DEGs per cluster per diet x time
+# 2) Count DEPs per cluster per diet x time
 # -----------------------------
 deg_counts <- res_clust %>%
   dplyr::filter(!is.na(adj.P.Val)) %>%
@@ -164,12 +164,12 @@ p_heat <- ggplot2::ggplot(
     low      = "#4575b4",
     mid      = "white",
     high     = "#d73027",
-    name     = "log2 enrichment\n(DEG fraction)"
+    name     = "log2 enrichment\n(DEP fraction)"
   ) +
   ggplot2::labs(
-    title    = paste0("DEG enrichment by cluster within each diet \u00d7 time",
+    title    = paste0("DEP enrichment by cluster within each diet \u00d7 time",
                       " (FDR < ", fdr_cutoff, ")"),
-    subtitle = "Tile = log2 enrichment of DEGs vs background; * = Fisher BH-FDR < 0.05",
+    subtitle = "Tile = log2 enrichment of DEPs vs background; * = Fisher BH-FDR < 0.05",
     x        = "Time after infection (hours)",
     y        = "Cluster"
   ) +
@@ -187,8 +187,8 @@ ggplot2::ggsave(out_heat, p_heat, width = 12, height = 6, dpi = 300)
 message("Saved: ", out_heat)
 
 # -----------------------------
-# 5) Stacked DEG composition plot
-#    (what fraction of DEGs at each timepoint belong to each cluster?)
+# 5) Stacked DEP composition plot
+#    (what fraction of DEPs at each timepoint belong to each cluster?)
 # -----------------------------
 deg_comp <- res_clust %>%
   dplyr::filter(!is.na(adj.P.Val), is_deg) %>%
@@ -205,10 +205,10 @@ p_comp <- ggplot2::ggplot(
   ggplot2::facet_wrap(~ diet, ncol = 1,
                       labeller = ggplot2::as_labeller(diet_facet_labels)) +
   ggplot2::labs(
-    title    = paste0("Composition of DEGs across clusters (FDR < ", fdr_cutoff, ")"),
-    subtitle = "Fraction of all DEGs at each timepoint attributed to each cluster",
+    title    = paste0("Composition of DEPs across clusters (FDR < ", fdr_cutoff, ")"),
+    subtitle = "Fraction of all DEPs at each timepoint attributed to each cluster",
     x        = "Time after infection (hours)",
-    y        = "Fraction of DEGs",
+    y        = "Fraction of DEPs",
     fill     = "Cluster"
   ) +
   ggplot2::theme_bw(base_size = 13) +
