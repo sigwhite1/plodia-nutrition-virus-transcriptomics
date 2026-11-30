@@ -1,6 +1,6 @@
 # R/08_clustering_all_contrasts.R
-# Purpose: Cluster DEGs across ALL diet x time contrasts using scaled logFC
-#          patterns. Uses the union of DEGs across all contrasts and cuts
+# Purpose: Cluster DEPs across ALL diet x time contrasts using scaled logFC
+#          patterns. Uses the union of DEPs across all contrasts and cuts
 #          the dendrogram at k (from config$clustering$k, default 4).
 #
 # K SELECTION RATIONALE (from R/07_cluster_k_sweep.R):
@@ -67,15 +67,15 @@ diet_colors <- c("high" = "#F8766D", "low" = "#00BFC4")
 diet_labels <- c("high" = "High resource", "low" = "Low resource")
 
 # -----------------------------
-# 2) Choose DEG universe to cluster
+# 2) Choose DEP universe to cluster
 # -----------------------------
 deg_probes <- gene_sets$all_deg_probes
 
-message("Clustering DEG universe: ", length(deg_probes),
+message("Clustering DEP universe: ", length(deg_probes),
         " probes (union across all contrasts at FDR < ", fdr_cutoff, ")")
 
 if (length(deg_probes) < 2) {
-  stop("Too few DEGs to cluster (n < 2). Check fdr_cutoff or upstream results.")
+  stop("Too few DEPs to cluster (n < 2). Check fdr_cutoff or upstream results.")
 }
 
 # -----------------------------
