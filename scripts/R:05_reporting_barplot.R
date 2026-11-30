@@ -41,7 +41,7 @@ dir.create(paths$figures_dir, showWarnings = FALSE, recursive = TRUE)
 # -----------------------------
 
 # -----------------------------
-# 2) Count significant DEGs per diet x time
+# 2) Count significant DEPs per diet x time
 # -----------------------------
 sig_df <- results_all %>%
   dplyr::filter(!is.na(diet), !is.na(time_h)) %>%
@@ -66,7 +66,7 @@ sig_df2 <- sig_df %>%
 saveRDS(sig_df2, file = file.path(paths$intermediate_dir, "sig_df2.rds"))
 
 # -----------------------------
-# 3) DEG count barplot
+# 3) DEP count barplot
 # -----------------------------
 degs_plot <- ggplot2::ggplot(
   sig_df2,
@@ -85,9 +85,9 @@ degs_plot <- ggplot2::ggplot(
   ggplot2::scale_fill_manual(values = diet_colors, labels = diet_labels) +
   ggplot2::theme_minimal(base_size = config$plot_cfg$base_size) +
   ggplot2::labs(
-    title = paste0("Number of DEGs per Contrast (FDR < ", fdr_cutoff, ")"),
+    title = paste0("Number of DEPs per Contrast (FDR < ", fdr_cutoff, ")"),
     x     = "Time after infection (hours)",
-    y     = "Significant DEGs",
+    y     = "Significant DEPs",
     fill  = "Diet"
   ) +
   ggplot2::ylim(0, max(sig_df2$DEGs, na.rm = TRUE) * 1.15)
@@ -102,7 +102,7 @@ if (requireNamespace("ragg", quietly = TRUE)) {
   grDevices::png(out_png, width = 3200, height = 1800, res = 300)
   print(degs_plot); grDevices::dev.off()
 }
-message("Saved DEG count plot to: ", out_png)
+message("Saved DEP count plot to: ", out_png)
 
 # -----------------------------
 # 4) Up vs Down stacked barplot
@@ -159,9 +159,9 @@ degs_stack_plot <- ggplot2::ggplot(
   ggplot2::scale_alpha_manual(values = dir_alpha) +
   ggplot2::theme_minimal(base_size = config$plot_cfg$base_size) +
   ggplot2::labs(
-    title = paste0("DEGs per Contrast by Direction (FDR < ", fdr_cutoff, ")"),
+    title = paste0("DEPs per Contrast by Direction (FDR < ", fdr_cutoff, ")"),
     x     = "Time after infection (hours)",
-    y     = "Significant DEGs",
+    y     = "Significant DEPs",
     fill  = "Diet",
     alpha = "Direction"
   ) +
@@ -277,7 +277,7 @@ if (length(cor_120h) > 1) {
     dplyr::pull(cor)
   message("logFC correlation between diets at 120h: ", round(cor_120h_val, 3))
 } else {
-  message("Too few shared DEGs at 120h for correlation.")
+  message("Too few shared DEPs at 120h for correlation.")
 }
 
 # -----------------------------
@@ -313,9 +313,9 @@ overlap_plot <- ggplot2::ggplot(
   ggplot2::geom_col(width = 0.85) +
   ggplot2::theme_minimal(base_size = config$plot_cfg$base_size) +
   ggplot2::labs(
-    title = paste0("Overlap of DEGs Between Diets (FDR < ", fdr_cutoff, ")"),
+    title = paste0("Overlap of DEPs Between Diets (FDR < ", fdr_cutoff, ")"),
     x     = "Time after infection (hours)",
-    y     = "Number of DEGs",
+    y     = "Number of DEPs",
     fill  = "Category"
   )
 
@@ -364,9 +364,9 @@ jaccard_plot <- ggplot2::ggplot(
   ) +
   ggplot2::theme_minimal(base_size = config$plot_cfg$base_size) +
   ggplot2::labs(
-    title    = "Jaccard Similarity of DEGs Between Diets",
+    title    = "Jaccard Similarity of DEPs Between Diets",
     subtitle = paste0(
-      nrow(nonzero_jaccard), " timepoint(s) with shared DEGs: ",
+      nrow(nonzero_jaccard), " timepoint(s) with shared DEPs: ",
       paste(paste0(nonzero_jaccard$time_h, "h"), collapse = ", ")
     ),
     x = "Time after infection (hours)",
@@ -393,7 +393,7 @@ message("Saved Jaccard plot to: ", out_jaccard_png)
 # This complements the Jaccard analysis by asking whether fold-change
 # magnitudes and directions are concordant between diets even among
 # non-significant genes, providing a direct assessment of whether
-# near-zero DEG overlap reflects power differences or genuine divergence.
+# near-zero DEP overlap reflects power differences or genuine divergence.
 
 spearman_cor_by_time <- results_all %>%
   dplyr::filter(!is.na(diet), !is.na(time_h), !is.na(logFC)) %>%
