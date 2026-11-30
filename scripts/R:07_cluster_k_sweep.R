@@ -4,7 +4,20 @@
 #   2) Sweep k = 2:5 — compute silhouette + within-cluster SSE (elbow)
 #   3) Auto-generate trajectory plots for each k (spaghetti+mean AND mean±95% CI)
 #   4) Bootstrap stability assessment for the chosen k (config$clustering$k)
-#      to confirm cluster assignments are robust to gene resampling
+#      using conditional pairwise co-clustering frequencies.
+#
+# IMPORTANT BOOTSTRAP NOTE:
+#   Probes are resampled with replacement. Therefore, a probe pair should only
+#   be evaluated in replicates where BOTH probes are represented. Stability is
+#   calculated as:
+#
+#       # replicates where both probes appear AND co-cluster
+#       --------------------------------------------------
+#       # replicates where both probes appear
+#
+#   Duplicate copies of the same probe within a bootstrap replicate are reduced
+#   to one probe-level cluster assignment using the unique modal cluster. If a
+#   probe has a tied modal assignment, it is excluded from that replicate.
 #
 # Reads:
 #   - intermediate/config.rds
@@ -13,12 +26,15 @@
 #   - intermediate/gene_sets.rds
 #
 # Writes:
-#   - intermediate/clustering_inputs.rds     (logFC_mat, scaled_mat, hc — reused by R_08)
+#   - intermediate/clustering_inputs.rds
 #   - results/tables/k_sweep_metrics.csv
 #   - intermediate/k_sweep_assignments.rds
-#   - results/figures/k_sweep/               (silhouette + elbow + per-k trajectory plots)
+#   - results/figures/k_sweep/
 #   - intermediate/bootstrap_co_matrix_k4.rds
+#   - intermediate/bootstrap_pair_presence_k4.rds
 #   - intermediate/cluster_stability_k4.rds
+#   - results/tables/cluster_stability_k4.csv
+#   - results/tables/bootstrap_pair_presence_summary_k4.csv
 #   - results/figures/k_sweep/bootstrap_stability_heatmap_k4.png
 
 # -----------------------------
@@ -38,15 +54,15 @@ suppressPackageStartupMessages({
 # -----------------------------
 config <- readRDS(file.path("intermediate", "config.rds"))
 paths             <- config$paths
-time_levels_hours <- config$time_levels_hours   # numeric: 0.5 1 2 ... 168
-k_range           <- 2:5                        # sweep range — edit here if needed
+time_levels_hours <- config$time_levels_hours
+k_range           <- 2:5
 
 results_all   <- readRDS(file.path(paths$intermediate_dir, "results_all.rds"))
 contrasts_obj <- readRDS(file.path(paths$intermediate_dir, "contrasts.rds"))
 gene_sets     <- readRDS(file.path(paths$intermediate_dir, "gene_sets.rds"))
 
-dir.create(paths$figures_dir,     showWarnings = FALSE, recursive = TRUE)
-dir.create(paths$tables_dir,      showWarnings = FALSE, recursive = TRUE)
+dir.create(paths$figures_dir,      showWarnings = FALSE, recursive = TRUE)
+dir.create(paths$tables_dir,       showWarnings = FALSE, recursive = TRUE)
 dir.create(paths$intermediate_dir, showWarnings = FALSE, recursive = TRUE)
 out_dir <- file.path(paths$figures_dir, "k_sweep")
 dir.create(out_dir, showWarnings = FALSE, recursive = TRUE)
@@ -54,12 +70,13 @@ dir.create(out_dir, showWarnings = FALSE, recursive = TRUE)
 # -----------------------------
 # 2) Build logFC matrix and scaled matrix from scratch
 # -----------------------------
-# R_07 runs before R_08 so clustering_inputs.rds does not exist yet.
-# We build the matrices here from results_all + gene_sets, then save
-# clustering_inputs.rds so R_08 can reuse them without rebuilding.
+# The clustering universe is the union of probes significant in at least one
+# Diet × Time contrast. Once a probe enters this universe, its ACTUAL limma
+# logFC estimate is retained for every contrast regardless of significance in
+# that individual contrast.
 
 deg_probes <- gene_sets$all_deg_probes
-message("DEG universe for sweep: ", length(deg_probes), " probes")
+message("DEP universe for sweep: ", length(deg_probes), " probes")
 
 lfc_long <- results_all %>%
   dplyr::select(ProbeName, contrast, logFC) %>%
@@ -74,18 +91,19 @@ logFC_mat <- lfc_wide %>%
   tibble::column_to_rownames("ProbeName") %>%
   as.matrix()
 
-# Impute NAs
+# Handle genuinely missing estimates only.
 na_count <- sum(is.na(logFC_mat))
+message("Missing logFC values before imputation: ", na_count)
 if (na_count > 0) {
   message("Imputing ", na_count, " NA values in logFC matrix to 0.")
   logFC_mat[is.na(logFC_mat)] <- 0
 }
 
-# Row-wise scaling
+# Row-wise scaling emphasizes trajectory shape rather than response magnitude.
 scaled_mat <- t(scale(t(logFC_mat)))
 n_zero_var <- sum(is.na(rowSums(scaled_mat)))
 if (n_zero_var > 0) {
-  message(n_zero_var, " probes have zero variance — set to 0.")
+  message(n_zero_var, " probes have zero variance — set to 0 after scaling.")
   scaled_mat[is.na(scaled_mat)] <- 0
 }
 
@@ -94,7 +112,6 @@ message("logFC matrix: ", nrow(logFC_mat), " probes x ", ncol(logFC_mat), " cont
 # -----------------------------
 # 3) Contrast metadata for ordering and plotting
 # -----------------------------
-# contrast_key columns: diet, time_h, time_label, contrast_name
 contrast_key <- contrasts_obj$contrast_key %>%
   dplyr::filter(is_estimable) %>%
   dplyr::select(diet, time_h, contrast_name) %>%
@@ -104,10 +121,10 @@ contrast_key <- contrasts_obj$contrast_key %>%
   )
 
 # Diet color palette and labels
-diet_colors <- c("high" = "#F8766D", "low" = "#00BFC4")
+diet_colors <- c("high" = "#D55E00", "low" = "#0072B2")
 diet_labels <- c("high" = "High resource", "low" = "Low resource")
 
-# Ensure columns ordered by time then diet
+# Ensure columns are ordered by time then diet.
 ordered_contrasts <- contrast_key %>%
   dplyr::arrange(time_h, diet) %>%
   dplyr::pull(contrast_name)
@@ -119,33 +136,17 @@ if (length(ordered_contrasts) >= 2) {
 }
 
 # -----------------------------
-# 4) Build hierarchical clustering (from scratch)
+# 4) Build hierarchical clustering
 # -----------------------------
-message("Building hierarchical clustering (Ward.D2, euclidean)...")
-d  <- dist(scaled_mat, method = "euclidean")
-hc <- hclust(d, method = "ward.D2")
-
-# Save clustering_inputs.rds so R_08 can reuse matrices + hc
-# without rebuilding. R_08 will overwrite this with the final chosen k.
-clustering_inputs_pre <- list(
-  logFC_mat  = logFC_mat,
-  scaled_mat = scaled_mat,
-  hc         = hc
-)
-saveRDS(clustering_inputs_pre,
-        file.path(paths$intermediate_dir, "clustering_inputs.rds"))
-message("Saved clustering_inputs.rds (pre-sweep) for reuse by R_08.")
-
-# Distance matrix for silhouette (computed once outside loop)
+message("Building hierarchical clustering (Ward.D2, Euclidean)...")
 dmat <- dist(scaled_mat, method = "euclidean")
+hc   <- hclust(dmat, method = "ward.D2")
 
 # -----------------------------
-# 5) Metric helpers + cluster label stabilisation
+# 5) Metric helpers + cluster-label stabilisation
 # -----------------------------
-
-# Anchor cluster labels to mean logFC at the strongest contrast so that
-# label assignments are consistent across k values and re-runs.
-# Cluster 1 = most downregulated, cluster k = most upregulated at anchor.
+# Anchor labels to mean logFC at the strongest contrast so labels remain
+# consistent across k values and re-runs.
 stabilise_cluster_labels <- function(clusters, logFC_mat,
                                      anchor_contrast = "high.1h.virus_vs_ctrl") {
   if (!anchor_contrast %in% colnames(logFC_mat)) {
@@ -153,24 +154,32 @@ stabilise_cluster_labels <- function(clusters, logFC_mat,
             "' not found — cluster labels left as-is.")
     return(as.integer(clusters))
   }
+
   anchor_means <- tapply(logFC_mat[, anchor_contrast],
                          clusters, mean, na.rm = TRUE)
-  new_order    <- rank(anchor_means, ties.method = "first")
+  new_order <- rank(anchor_means, ties.method = "first")
   as.integer(new_order[as.character(clusters)])
 }
 
 within_sse <- function(mat, clusters) {
   cl  <- as.integer(clusters)
   sse <- 0
+
   for (ki in sort(unique(cl))) {
     idx <- which(cl == ki)
     if (length(idx) <= 1) next
+
     sub <- mat[idx, , drop = FALSE]
     cen <- colMeans(sub)
+
     sse <- sse + sum(rowSums(
-      (sub - matrix(cen, nrow = nrow(sub), ncol = ncol(sub), byrow = TRUE))^2
+      (sub - matrix(cen,
+                    nrow = nrow(sub),
+                    ncol = ncol(sub),
+                    byrow = TRUE))^2
     ))
   }
+
   sse
 }
 
@@ -180,11 +189,11 @@ mean_sil <- function(clusters, d) {
 }
 
 # -----------------------------
-# 6) Prepare base long table for plotting (raw logFC, built once)
+# 6) Prepare base long table for plotting
 # -----------------------------
 plot_df_base <- results_all %>%
   dplyr::filter(ProbeName %in% deg_probes) %>%
-  dplyr::select(ProbeName, contrast, logFC) %>%       # 'contrast' is lowercase
+  dplyr::select(ProbeName, contrast, logFC) %>%
   dplyr::left_join(
     contrast_key,
     by = c("contrast" = "contrast_name")
@@ -203,50 +212,48 @@ assignments <- list()
 
 for (k in k_range) {
   message("Processing k = ", k)
-  
+
   clusters <- as.integer(cutree(hc, k = k))
   clusters <- stabilise_cluster_labels(clusters, logFC_mat)
-  # Note: rownames(scaled_mat) used for ProbeName since stabilise returns
-  # an unnamed vector. Row order of scaled_mat is preserved by cutree.
-  
+
   cl_df <- tibble::tibble(
     ProbeName = rownames(scaled_mat),
     cluster   = factor(clusters, levels = sort(unique(clusters)))
   )
   assignments[[paste0("k", k)]] <- cl_df
-  
+
   # Metrics
   sse <- within_sse(scaled_mat, clusters)
   sil <- mean_sil(clusters, dmat)
-  
+
   metrics[[paste0("k", k)]] <- tibble::tibble(
     k               = k,
     n_clusters      = length(unique(clusters)),
     within_sse      = sse,
     mean_silhouette = sil
   )
-  
-  message("  SSE = ", round(sse, 1), "  |  Mean silhouette = ", round(sil, 4))
+
+  message("  SSE = ", round(sse, 1),
+          "  |  Mean silhouette = ", round(sil, 4))
   message("  Cluster sizes: ", paste(table(clusters), collapse = " / "))
-  
-  # Join cluster assignments onto plot base
+
+  # Join assignments for plotting.
   plot_df <- plot_df_base %>%
     dplyr::left_join(cl_df, by = "ProbeName") %>%
     dplyr::filter(!is.na(cluster))
-  
-  # Cluster summary: mean ± CI per cluster x diet x time
+
   cluster_summary <- plot_df %>%
     dplyr::group_by(cluster, diet, time_h) %>%
     dplyr::summarise(
-      n_genes    = dplyr::n_distinct(ProbeName),
+      n_probes   = dplyr::n_distinct(ProbeName),
       mean_logFC = mean(logFC, na.rm = TRUE),
-      sd_logFC   = sd(logFC,   na.rm = TRUE),
-      se         = sd_logFC / sqrt(n_genes),
+      sd_logFC   = sd(logFC, na.rm = TRUE),
+      se         = sd_logFC / sqrt(n_probes),
       ci95       = 1.96 * se,
       .groups    = "drop"
     )
-  
-  # ---- Plot 1: spaghetti + mean (raw logFC)
+
+  # Plot 1: spaghetti + mean (raw logFC)
   p_spaghetti <- ggplot2::ggplot(
     plot_df,
     ggplot2::aes(x = time_h, y = logFC)
@@ -269,42 +276,43 @@ for (k in k_range) {
     ggplot2::scale_color_manual(values = diet_colors, labels = diet_labels) +
     ggplot2::theme_minimal(base_size = 16) +
     ggplot2::labs(
-      title = paste0("Spaghetti + mean trajectories (raw logFC) \u2014 k = ", k),
+      title = paste0("Spaghetti + mean trajectories (raw logFC) — k = ", k),
       x     = "Time after infection (hours)",
       y     = "logFC",
       color = "Diet"
     )
-  
+
   ggplot2::ggsave(
     filename = file.path(out_dir, paste0("k", k, "_spaghetti_mean_rawlogFC.png")),
     plot     = p_spaghetti,
     width = 14, height = 8, dpi = 300
   )
-  
-  # ---- Plot 2: mean ± 95% CI (raw logFC)
+
+  # Plot 2: mean ± 95% CI (raw logFC)
   p_ci <- ggplot2::ggplot(
     cluster_summary,
     ggplot2::aes(x = time_h, y = mean_logFC,
                  group = diet, color = diet, fill = diet)
   ) +
     ggplot2::geom_ribbon(
-      ggplot2::aes(ymin = mean_logFC - ci95, ymax = mean_logFC + ci95),
+      ggplot2::aes(ymin = mean_logFC - ci95,
+                   ymax = mean_logFC + ci95),
       alpha = 0.18, color = NA
     ) +
     ggplot2::geom_line(linewidth = 1.1) +
     ggplot2::geom_point(size = 1.6) +
     ggplot2::facet_wrap(~ cluster, ncol = 2, scales = "free_y") +
     ggplot2::scale_color_manual(values = diet_colors, labels = diet_labels) +
-    ggplot2::scale_fill_manual(values  = diet_colors, labels = diet_labels) +
+    ggplot2::scale_fill_manual(values = diet_colors, labels = diet_labels) +
     ggplot2::theme_classic(base_size = 16) +
     ggplot2::labs(
-      title = paste0("Cluster mean trajectories \u00b1 95% CI (raw logFC) \u2014 k = ", k),
+      title = paste0("Cluster mean trajectories ± 95% CI (raw logFC) — k = ", k),
       x     = "Time after infection (hours)",
       y     = "Mean logFC",
       color = "Diet",
       fill  = "Diet"
     )
-  
+
   ggplot2::ggsave(
     filename = file.path(out_dir, paste0("k", k, "_mean_CI_rawlogFC.png")),
     plot     = p_ci,
@@ -317,17 +325,21 @@ for (k in k_range) {
 # -----------------------------
 metrics_df <- dplyr::bind_rows(metrics)
 
-readr::write_csv(metrics_df,
-                 file.path(paths$tables_dir, "k_sweep_metrics.csv"))
-saveRDS(assignments,
-        file.path(paths$intermediate_dir, "k_sweep_assignments.rds"))
+readr::write_csv(
+  metrics_df,
+  file.path(paths$tables_dir, "k_sweep_metrics.csv")
+)
+
+saveRDS(
+  assignments,
+  file.path(paths$intermediate_dir, "k_sweep_assignments.rds")
+)
 
 message("Saved metrics to:     ",
         file.path(paths$tables_dir, "k_sweep_metrics.csv"))
 message("Saved assignments to: ",
         file.path(paths$intermediate_dir, "k_sweep_assignments.rds"))
 
-# Print metrics table for immediate inspection
 message("k-sweep metrics:")
 print(metrics_df)
 
@@ -375,78 +387,188 @@ message("Saved k-sweep figures to: ", out_dir)
 # =============================================================================
 # 10) Bootstrap stability for chosen k
 # =============================================================================
-# Assess whether the k=4 cluster assignments are reproducible by resampling
-# genes with replacement and re-clustering 100 times. For each bootstrap
-# replicate, we record which genes are assigned to the same cluster
-# (co-clustering frequency). High co-clustering within the original clusters
-# indicates stable, well-separated groups.
+# Stability is calculated conditionally on pairwise presence:
+#   P(co-cluster | both probes represented in bootstrap replicate)
 #
-# NOTE ON RUNTIME: with n_genes=6595 and n_boot=100, the co-clustering matrix
-# is 6595x6595 (~350MB). The heatmap step converts this to a long-format data
-# frame (43.5M rows) which is memory-intensive. A summary heatmap based on
-# cluster-level means is used instead of the full gene x gene matrix.
-#
-# n_boot = 100 is appropriate for exploratory analysis.
+# This avoids treating unsampled probe pairs as clustering failures.
 
 set.seed(123)
 
-k_chosen  <- config$clustering$k          # 4
-n_boot    <- 1000
-n_genes   <- nrow(scaled_mat)
-gene_ids  <- rownames(scaled_mat)
+k_chosen <- config$clustering$k
+n_boot   <- 1000
+n_genes  <- nrow(scaled_mat)
+gene_ids <- rownames(scaled_mat)
 
 message("\nRunning bootstrap stability (k = ", k_chosen,
-        ", n_boot = ", n_boot, ", n_genes = ", n_genes, ")...")
+        ", n_boot = ", n_boot,
+        ", n_probes = ", n_genes, ")...")
 
-# Retrieve original cluster assignments (from the full-data hclust in section 4)
-original_clusters   <- as.integer(cutree(hc, k = k_chosen))
-original_clusters   <- stabilise_cluster_labels(original_clusters, logFC_mat)
-# gene_ids = rownames(scaled_mat), preserved since stabilise returns unnamed vector
+# Original full-data cluster assignments.
+original_clusters <- as.integer(cutree(hc, k = k_chosen))
+original_clusters <- stabilise_cluster_labels(original_clusters, logFC_mat)
+
 original_cluster_df <- tibble::tibble(
   ProbeName = gene_ids,
   cluster   = original_clusters
 )
 
-# Accumulate co-clustering counts
-co_matrix <- matrix(0L, n_genes, n_genes,
-                    dimnames = list(gene_ids, gene_ids))
+# Save final clustering inputs for downstream scripts.
+clustering_inputs_final <- list(
+  logFC_mat  = logFC_mat,
+  scaled_mat = scaled_mat,
+  hc         = hc,
+  cluster_df = original_cluster_df
+)
+
+saveRDS(
+  clustering_inputs_final,
+  file.path(paths$intermediate_dir, "clustering_inputs.rds")
+)
+
+message("Updated clustering_inputs.rds with final k = ",
+        k_chosen, " cluster assignments.")
+
+# pair_same[i,j]    = number of replicates where probes i and j were both
+#                     represented and assigned to the same bootstrap cluster.
+# pair_present[i,j] = number of replicates where probes i and j were both
+#                     represented with an unambiguous probe-level assignment.
+pair_same <- matrix(
+  0L, n_genes, n_genes,
+  dimnames = list(gene_ids, gene_ids)
+)
+
+pair_present <- matrix(
+  0L, n_genes, n_genes,
+  dimnames = list(gene_ids, gene_ids)
+)
 
 for (b in seq_len(n_boot)) {
-  if (b %% 25 == 0) message("  Bootstrap replicate ", b, " / ", n_boot)
-  
-  boot_idx     <- sample(n_genes, replace = TRUE)
-  boot_mat     <- scaled_mat[boot_idx, , drop = FALSE]
-  boot_hc      <- hclust(dist(boot_mat, method = "euclidean"),
-                         method = "ward.D2")
-  boot_cl      <- cutree(boot_hc, k = k_chosen)
+  if (b %% 25 == 0) {
+    message("  Bootstrap replicate ", b, " / ", n_boot)
+  }
+
+  # Resample probes with replacement.
+  boot_idx <- sample(n_genes, replace = TRUE)
+  boot_mat <- scaled_mat[boot_idx, , drop = FALSE]
+
+  boot_hc <- hclust(
+    dist(boot_mat, method = "euclidean"),
+    method = "ward.D2"
+  )
+
+  boot_cl       <- cutree(boot_hc, k = k_chosen)
   boot_gene_ids <- gene_ids[boot_idx]
-  
-  for (cl in unique(boot_cl)) {
-    members <- unique(boot_gene_ids[boot_cl == cl])
-    co_matrix[members, members] <- co_matrix[members, members] + 1L
+
+  # Multiple bootstrap copies of the same original probe can occasionally
+  # receive different cluster assignments. Collapse to one probe-level
+  # assignment using the unique modal cluster. Ties are excluded for this
+  # replicate rather than broken arbitrarily.
+  boot_assign <- tibble::tibble(
+    ProbeName = boot_gene_ids,
+    cluster   = as.integer(boot_cl)
+  ) %>%
+    dplyr::count(ProbeName, cluster, name = "n_copies") %>%
+    dplyr::group_by(ProbeName) %>%
+    dplyr::mutate(
+      max_n   = max(n_copies),
+      n_modes = sum(n_copies == max_n)
+    ) %>%
+    dplyr::filter(
+      n_copies == max_n,
+      n_modes == 1
+    ) %>%
+    dplyr::ungroup() %>%
+    dplyr::select(ProbeName, cluster)
+
+  present <- boot_assign$ProbeName
+
+  # Count this replicate in the denominator for every pair of probes that
+  # received an unambiguous assignment.
+  pair_present[present, present] <-
+    pair_present[present, present] + 1L
+
+  # Count same-cluster pairs in the numerator.
+  for (cl in sort(unique(boot_assign$cluster))) {
+    members <- boot_assign$ProbeName[boot_assign$cluster == cl]
+
+    pair_same[members, members] <-
+      pair_same[members, members] + 1L
   }
 }
 
-# Normalise to co-clustering frequency [0, 1]
-co_matrix_freq <- co_matrix / n_boot
+# -----------------------------
+# 11) Conditional co-clustering frequencies
+# -----------------------------
+co_matrix_freq <- matrix(
+  NA_real_, n_genes, n_genes,
+  dimnames = list(gene_ids, gene_ids)
+)
 
-saveRDS(co_matrix_freq,
+observed_pairs <- pair_present > 0
+co_matrix_freq[observed_pairs] <-
+  pair_same[observed_pairs] / pair_present[observed_pairs]
+
+# Save both numerator-derived frequencies and denominator counts for audit.
+saveRDS(
+  co_matrix_freq,
+  file.path(paths$intermediate_dir, "bootstrap_co_matrix_k4.rds")
+)
+
+saveRDS(
+  pair_present,
+  file.path(paths$intermediate_dir, "bootstrap_pair_presence_k4.rds")
+)
+
+message("Saved conditional co-clustering matrix to: ",
         file.path(paths$intermediate_dir, "bootstrap_co_matrix_k4.rds"))
-message("Saved co-clustering matrix to: ",
-        file.path(paths$intermediate_dir, "bootstrap_co_matrix_k4.rds"))
+message("Saved pair-presence denominator matrix to: ",
+        file.path(paths$intermediate_dir, "bootstrap_pair_presence_k4.rds"))
+
+# Pair-presence QA summary (exclude diagonal self-pairs).
+presence_vals <- pair_present[upper.tri(pair_present)]
+
+presence_summary <- tibble::tibble(
+  statistic = c("min", "q25", "median", "mean", "q75", "max"),
+  n_replicates = c(
+    min(presence_vals),
+    unname(stats::quantile(presence_vals, 0.25)),
+    stats::median(presence_vals),
+    mean(presence_vals),
+    unname(stats::quantile(presence_vals, 0.75)),
+    max(presence_vals)
+  )
+)
+
+message("\nPair-presence denominator summary:")
+print(presence_summary)
+
+readr::write_csv(
+  presence_summary,
+  file.path(paths$tables_dir,
+            "bootstrap_pair_presence_summary_k4.csv")
+)
 
 # -----------------------------
-# Cluster-wise stability scores
+# 12) Cluster-wise stability scores
 # -----------------------------
+# For each original cluster, average conditional co-clustering frequencies
+# across unique probe pairs belonging to that cluster.
 stability_scores <- purrr::map_dfr(
   sort(unique(original_cluster_df$cluster)),
   function(cl) {
-    members <- original_cluster_df$ProbeName[original_cluster_df$cluster == cl]
-    submat  <- co_matrix_freq[members, members]
+    members <- original_cluster_df$ProbeName[
+      original_cluster_df$cluster == cl
+    ]
+
+    submat <- co_matrix_freq[members, members, drop = FALSE]
+    vals   <- submat[upper.tri(submat)]
+
     tibble::tibble(
-      cluster         = cl,
-      mean_stability  = mean(submat[upper.tri(submat)]),
-      size            = length(members)
+      cluster        = cl,
+      mean_stability = mean(vals, na.rm = TRUE),
+      median_stability = median(vals, na.rm = TRUE),
+      size           = length(members),
+      n_pairs        = sum(!is.na(vals))
     )
   }
 )
@@ -454,53 +576,109 @@ stability_scores <- purrr::map_dfr(
 message("\nCluster stability scores (k = ", k_chosen, "):")
 print(stability_scores)
 
-saveRDS(stability_scores,
-        file.path(paths$intermediate_dir, "cluster_stability_k4.rds"))
-readr::write_csv(stability_scores,
-                 file.path(paths$tables_dir, "cluster_stability_k4.csv"))
+saveRDS(
+  stability_scores,
+  file.path(paths$intermediate_dir, "cluster_stability_k4.rds")
+)
+
+readr::write_csv(
+  stability_scores,
+  file.path(paths$tables_dir, "cluster_stability_k4.csv")
+)
 
 # -----------------------------
-# Stability summary heatmap
-# (cluster-mean co-clustering, not full gene x gene — avoids memory crash)
+# 13) Cluster-level stability summary heatmap
 # -----------------------------
-# Build a k x k matrix of mean co-clustering between cluster pairs
+# Off-diagonal cells: mean conditional co-clustering for all cross-cluster
+# probe pairs. Diagonal cells: mean conditional co-clustering among DISTINCT
+# probe pairs within the same original cluster (self-pairs excluded).
+
 k_labels <- sort(unique(original_cluster_df$cluster))
-mean_co  <- matrix(NA_real_, length(k_labels), length(k_labels),
-                   dimnames = list(paste0("C", k_labels),
-                                   paste0("C", k_labels)))
+
+mean_co <- matrix(
+  NA_real_, length(k_labels), length(k_labels),
+  dimnames = list(paste0("C", k_labels), paste0("C", k_labels))
+)
 
 for (i in seq_along(k_labels)) {
   for (j in seq_along(k_labels)) {
-    mi <- original_cluster_df$ProbeName[original_cluster_df$cluster == k_labels[i]]
-    mj <- original_cluster_df$ProbeName[original_cluster_df$cluster == k_labels[j]]
-    mean_co[i, j] <- mean(co_matrix_freq[mi, mj])
+
+    mi <- original_cluster_df$ProbeName[
+      original_cluster_df$cluster == k_labels[i]
+    ]
+    mj <- original_cluster_df$ProbeName[
+      original_cluster_df$cluster == k_labels[j]
+    ]
+
+    submat <- co_matrix_freq[mi, mj, drop = FALSE]
+
+    if (i == j) {
+      vals <- submat[upper.tri(submat)]
+    } else {
+      vals <- as.vector(submat)
+    }
+
+    mean_co[i, j] <- mean(vals, na.rm = TRUE)
   }
 }
 
 mean_co_long <- as.data.frame(as.table(mean_co)) %>%
-  dplyr::rename(Cluster_i = Var1, Cluster_j = Var2, mean_co_freq = Freq)
+  dplyr::rename(
+    Cluster_i   = Var1,
+    Cluster_j   = Var2,
+    mean_co_freq = Freq
+  )
 
 p_stability <- ggplot2::ggplot(
   mean_co_long,
   ggplot2::aes(x = Cluster_i, y = Cluster_j, fill = mean_co_freq)
 ) +
   ggplot2::geom_tile(colour = "white", linewidth = 0.5) +
-  ggplot2::geom_text(ggplot2::aes(label = round(mean_co_freq, 2)),
-                     size = 5, colour = "white", fontface = "bold") +
+  ggplot2::geom_text(
+    ggplot2::aes(label = sprintf("%.2f", mean_co_freq)),
+    size = 5, colour = "white", fontface = "bold"
+  ) +
   ggplot2::scale_fill_viridis_c(
-    name   = "Mean co-clustering\nfrequency",
+    name   = "Conditional co-clustering\nfrequency",
     limits = c(0, 1),
     option = "D"
   ) +
   ggplot2::theme_minimal(base_size = 14) +
   ggplot2::labs(
-    title    = paste0("Bootstrap co-clustering stability (k = ", k_chosen,
-                      ", n_boot = ", n_boot, ")"),
-    subtitle = "Diagonal = within-cluster stability; off-diagonal = between-cluster overlap",
-    x = NULL, y = NULL
+    title = paste0(
+      "Bootstrap stability of trajectory clusters (k = ", k_chosen,
+      ", n = ", n_boot, ")"
+    ),
+    subtitle = paste0(
+      "Conditional on both probes being sampled; ",
+      "diagonal excludes self-pairs"
+    ),
+    x = NULL,
+    y = NULL
   )
 
-out_stability <- file.path(out_dir, "bootstrap_stability_heatmap_k4.png")
-ggplot2::ggsave(out_stability, plot = p_stability,
-                width = 6, height = 5, dpi = 300)
+out_stability <- file.path(
+  out_dir,
+  "bootstrap_stability_heatmap_k4.png"
+)
+
+ggplot2::ggsave(
+  out_stability,
+  plot = p_stability,
+  width = 6.5,
+  height = 5.5,
+  dpi = 300
+)
+
 message("Saved stability heatmap to: ", out_stability)
+
+# -----------------------------
+# 14) Final console summary
+# -----------------------------
+message("\nDONE.")
+message("Check these outputs before proceeding:")
+message("  1) ", file.path(paths$tables_dir, "k_sweep_metrics.csv"))
+message("  2) ", file.path(paths$tables_dir, "cluster_stability_k4.csv"))
+message("  3) ", file.path(paths$tables_dir,
+                            "bootstrap_pair_presence_summary_k4.csv"))
+message("  4) ", out_stability)
