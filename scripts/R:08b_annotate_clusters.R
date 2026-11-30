@@ -68,8 +68,8 @@ dir.create(paths$tables_dir,       showWarnings = FALSE, recursive = TRUE)
 # -----------------------------
 # 1) Paths — edit these if needed
 # -----------------------------
-annot_path   <- "~/Desktop/Microarray/A-MTAB-618_comments.txt"   # probe annotation file
-diamond_path <- "~/Desktop/Microarray/plodia_to_dmel.tsv"         # DIAMOND BLASTP output
+annot_path   <- file.path("data", "metadata", "A-MTAB-618_comments.txt")   # probe annotation file
+diamond_path <- file.path("data", "processed", "plodia_to_dmel.tsv")         # DIAMOND BLASTP output
 
 # -----------------------------
 # 2) Load cluster assignments
@@ -163,7 +163,7 @@ message("  Probes with Dmel hit: ",
 message("  Probes without hit:   ",
         sum(is.na(cluster_annot_all_raw$Dmel_protein)))
 
-# Sanity check: 0 DEG probes should have missing sequences
+# Sanity check: 0 DEP probes should have missing sequences
 # (confirmed in original analysis — log this for reproducibility)
 probes_no_dmel <- cluster_annot_all_raw %>%
   dplyr::filter(is.na(Dmel_protein)) %>%
