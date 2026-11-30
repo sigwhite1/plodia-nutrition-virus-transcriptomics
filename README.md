@@ -23,11 +23,11 @@ The analysis pipeline is organized into numbered scripts that should be run in t
 7. `R_05_reporting_barplot.R`  
    Summarize DEP counts per contrast, visualize diet overlap, compute Jaccard similarity between dietary conditions, and export annotated differential-expression results.
 8. `R_06_select_DEGs_for_clustering.R`  
-   Define the DEG universe for clustering as the union of significant probes across all contrasts.
+   Define the DEP universe for clustering as the union of significant probes across all contrasts.
 9. `R_07_cluster_k_sweep.R`
     Evaluate hierarchical clustering solutions across k = 2–5 using silhouette width and within-cluster SSE, and assess bootstrap stability of the chosen k = 4 solution.
 10. `R_08_clustering_all_contrasts.R`
-    Assign DEGs to four expression clusters using hierarchical clustering with stabilized cluster labels anchored to a biological reference contrast.
+    Assign DEPs to four expression clusters using hierarchical clustering with stabilized cluster labels anchored to a biological reference contrast.
 11. `R_08b_annotate_clusters.R`
     Map cluster assignments to *Drosophila melanogaster* orthologs via DIAMOND BLASTP results and build the master probe annotation table.
 
@@ -53,7 +53,7 @@ Build a DIAMOND database from the *D. melanogaster* UniProt reference proteome a
 20. `R_fill_digestion_gene_names.R`
     Fill missing gene symbols/descriptions in the final digestion supplementary table.
 21. `R_13_deg_cluster_enrichment.R`
-    Test whether DEGs at each diet × time contrast are non-randomly distributed across expression clusters using Fisher's exact tests.
+    Test whether DEPs at each diet × time contrast are non-randomly distributed across expression clusters using Fisher's exact tests.
 22. `R_ddPCR_viral_load.R`
     Analyze pooled-larva ddPCR measurements as an independent viral-load validation, normalize viral signal by DNA input and pool size, flag saturated/near-zero wells, and compare viral-load dynamics with DEP counts across the infection time course. Uses `data/processed/ddpcr_data.csv` and produces the viral-load supplementary figure.
 
